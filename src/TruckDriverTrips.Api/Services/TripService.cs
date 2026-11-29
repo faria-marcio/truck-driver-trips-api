@@ -6,9 +6,11 @@ namespace TruckDriverTrips.Api.Services;
 
 public sealed class TripService(
     ITripStore tripStore,
-    ITruckStore truckStore) : ITripService
+    ITruckStore truckStore,
+    TimeProvider timeProvider) : ITripService
 {
     private const int DefaultPageSize = 50;
+    private readonly TimeProvider _timeProvider = timeProvider;
 
     public async Task<IReadOnlyList<TripResponse>> GetTripsAsync(
         TripQueryRequest query,
@@ -63,7 +65,7 @@ public sealed class TripService(
             existingTruckId: null,
             cancellationToken);
 
-        var utcNow = DateTime.UtcNow;
+        var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
         var trip = new Trip
         {
             Id = Guid.NewGuid(),
@@ -99,7 +101,7 @@ public sealed class TripService(
             cancellationToken);
 
         ApplyEditableFields(trip, request, truckId);
-        trip.UpdatedAtUtc = DateTime.UtcNow;
+        trip.UpdatedAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
         trip.Version++;
         await tripStore.PutAsync(trip, expectedVersion: trip.Version - 1, cancellationToken);
         return await ToResponseAsync(trip, cancellationToken);
@@ -148,7 +150,9 @@ public sealed class TripService(
         bool isAdmin,
         CancellationToken cancellationToken)
     {
-        var trips = await tripStore.GetAllAsync(cancellationToken);
+        var trips = isAdmin
+            ? await tripStore.GetAllAsync(cancellationToken)
+            : await tripStore.GetForDriverAsync(currentUserId, cancellationToken);
         var filtered = trips.AsEnumerable();
 
         if (!isAdmin)
@@ -173,9 +177,9 @@ public sealed class TripService(
             else
             {
                 var registrationNumber = TruckService.NormalizeRegistrationNumber(identifier);
-                var trucks = await truckStore.GetAllAsync(cancellationToken);
-                var truck = trucks.FirstOrDefault(x =>
-                    string.Equals(x.RegistrationNumber, registrationNumber, StringComparison.OrdinalIgnoreCase));
+                var truck = await truckStore.GetByRegistrationNumberAsync(
+                    registrationNumber,
+                    cancellationToken);
                 filtered = truck is null
                     ? []
                     : filtered.Where(x => x.TruckId == truck.Id);
@@ -215,9 +219,9 @@ public sealed class TripService(
         else
         {
             var registrationNumber = TruckService.NormalizeRegistrationNumber(identifier);
-            truck = (await truckStore.GetAllAsync(cancellationToken))
-                .FirstOrDefault(x =>
-                    string.Equals(x.RegistrationNumber, registrationNumber, StringComparison.OrdinalIgnoreCase));
+            truck = await truckStore.GetByRegistrationNumberAsync(
+                registrationNumber,
+                cancellationToken);
         }
 
         if (truck is null)

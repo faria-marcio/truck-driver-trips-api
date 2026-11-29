@@ -27,7 +27,7 @@ public sealed class AuthController : ControllerBase
         {
             var result = await _authService.RegisterAsync(request, cancellationToken);
             var response = new AuthResponse(result.Token, result.User);
-            return Created(string.Empty, response);
+            return Created((string?)null, response);
         }
         catch (AuthEmailConflictException)
         {

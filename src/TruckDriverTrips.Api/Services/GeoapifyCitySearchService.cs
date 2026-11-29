@@ -25,6 +25,7 @@ public sealed class GeoapifyCitySearchService(HttpClient httpClient, IMemoryCach
         return await _cache.GetOrCreateAsync(cacheKey, async entry =>
         {
             entry.AbsoluteExpirationRelativeToNow = SearchCacheDuration;
+            entry.Size = 1;
 
             var requestUri = QueryHelpers.AddQueryString(
                 "v1/geocode/autocomplete",
@@ -71,6 +72,7 @@ public sealed class GeoapifyCitySearchService(HttpClient httpClient, IMemoryCach
         return await _cache.GetOrCreateAsync(cacheKey, async entry =>
         {
             entry.AbsoluteExpirationRelativeToNow = RouteCacheDuration;
+            entry.Size = 1;
 
             var waypoints = FormattableString.Invariant(
                 $"{request.OriginLatitude},{request.OriginLongitude}|{request.DestinationLatitude},{request.DestinationLongitude}");

@@ -2,22 +2,16 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net11.0</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
     <IsAspireHost>true</IsAspireHost>
     <AspireUseCliBundle>true</AspireUseCliBundle>
-    <NoWarn>$(NoWarn);ASPIREJAVASCRIPT001</NoWarn>
     <UserSecretsId>87cc0c3c-13dd-46db-a762-f3c0e6625458</UserSecretsId>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Aspire.Hosting.AWS" Version="13.7.4" />
-    <PackageReference Include="Aspire.Hosting.AppHost" Version="17.0.0" />
-    <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.0" />
-    <PackageReference Include="Aspire.Hosting.JavaScript" Version="17.0.0" />
-    <PackageReference Include="Aspire.Hosting.Redis" Version="17.0.0" />
-    <PackageReference Include="Aspire.Hosting.Valkey" Version="17.0.0" />
+    <PackageReference Include="Aspire.Hosting.AWS" />
+    <PackageReference Include="Aspire.Hosting.AppHost" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" />
+    <PackageReference Include="Aspire.Hosting.JavaScript" />
   </ItemGroup>
 
 </Project>

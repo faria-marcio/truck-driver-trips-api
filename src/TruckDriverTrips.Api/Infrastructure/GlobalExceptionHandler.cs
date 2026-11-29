@@ -16,6 +16,12 @@ public sealed class GlobalExceptionHandler : IExceptionHandler
 
     public async ValueTask<bool> TryHandleAsync(HttpContext httpContext, Exception exception, CancellationToken cancellationToken)
     {
+        if (exception is OperationCanceledException &&
+            (cancellationToken.IsCancellationRequested || httpContext.RequestAborted.IsCancellationRequested))
+        {
+            return false;
+        }
+
         _logger.LogError(exception, "Unhandled exception.");
 
         var isGeoapifyFailure = exception is GeoapifyServiceException;
@@ -31,7 +37,7 @@ public sealed class GlobalExceptionHandler : IExceptionHandler
             Title = isGeoapifyFailure
                 ? "The city search service is temporarily unavailable."
                 : isStorageConflict
-                    ? exception.Message
+                    ? "The resource was modified by another request."
                 : "An unexpected error occurred.",
             Type = $"https://httpstatuses.com/{statusCode}",
             Instance = httpContext.Request.Path

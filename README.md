@@ -1,6 +1,6 @@
 # truck-driver-trips-api
 
-ASP.NET Core 10 REST API backend for truck-driver trip logging.
+ASP.NET Core 11 REST API backend for truck-driver trip logging.
 
 ## Features
 
@@ -59,6 +59,10 @@ Use environment variables in non-local environments:
 - `Jwt__Audience`
 - `Jwt__AccessTokenMinutes`
 - `Geoapify__ApiKey`
+- `AllowedHosts` (for example, `api.example.com`)
+
+The development JWT signing key is intentionally not stored in `appsettings.Development.json`.
+Configure it through Aspire user-secrets or `Jwt__Key` before starting the API directly.
 
 ## Complete local setup: 3 steps
 
@@ -71,8 +75,9 @@ dotnet restore TruckDriverTrips.slnx
 dotnet build TruckDriverTrips.slnx
 ```
 
-The AppHost searches for `truck-driver-trips-web` beside the repository layout and prefers an
-existing Git worktree checkout.
+The AppHost searches for `truck-driver-trips-web` beside the repository layout. If multiple
+checkouts are present, set `Frontend__Path` to the intended
+frontend directory before starting Aspire.
 
 **2. Configure local-only user secrets**
 
@@ -87,6 +92,12 @@ Optionally set Geoapify after the two required secrets:
 dotnet user-secrets --project src/TruckDriverTrips.AppHost set Parameters:geoapify-api-key "your-geoapify-api-key"
 ```
 
+If more than one frontend checkout exists, configure the intended checkout explicitly:
+
+```powershell
+$env:Frontend__Path="C:\path\to\truck-driver-trips-web"
+```
+
 **3. Start the complete stack**
 
 ```bash
@@ -97,7 +108,8 @@ Aspire starts DynamoDB Local, the API, and sibling Next.js frontend. DynamoDB Lo
 local data in the container-backed DynamoDB resource. Cognito is not emulated in this local
 path; local auth continues to use the API's JWT endpoints.
 
-The pinned DynamoDB admin UI is exposed as the `dynamodb-admin` resource in the Aspire dashboard.
+In Development, the pinned DynamoDB admin UI is exposed as the `dynamodb-admin` resource in the
+Aspire dashboard.
 Open it from the resource URL shown by `aspire describe` (for the current run:
 **http://localhost:51382**). Aspire assigns a non-conflicting managed host port. The UI uses only
 dummy local AWS credentials and the Aspire-managed DynamoDB Local container network endpoint;
@@ -130,6 +142,20 @@ creates the local table automatically when it is missing.
 
 AWS deployments continue to supply `DYNAMODB_TABLE_NAME` and AWS credentials through their
 existing infrastructure. The API does not create or delete deployed tables.
+
+The table must contain these global secondary indexes before deploying the API:
+
+- `EntityIndex`: `EntityType` (partition key), `EntitySortKey` (sort key)
+- `DriverTripIndex`: `DriverKey` (partition key), `TripSortKey` (sort key)
+- `UserEmailIndex`: `EmailKey` (partition key), `EmailSortKey` (sort key)
+
+New local tables are created with these indexes automatically. Existing AWS tables are validated
+at startup and the API fails with the missing index names instead of falling back to a scan.
+Before switching an existing deployment, update the table through its infrastructure tooling,
+backfill the index attributes on existing `TRIP#`, `TRUCK#`, and `USER#` items, wait for each
+index to become `ACTIVE`, and then deploy the API. Backfill values must follow the same conventions
+as `src/TruckDriverTrips.Api/Storage/DynamoDbSchema.cs`; items without index attributes are not
+returned by indexed queries.
 
 To verify the API directly while a DynamoDB Local container is already running on port 8000:
 
