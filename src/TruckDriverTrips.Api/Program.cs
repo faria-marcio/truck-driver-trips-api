@@ -1,14 +1,11 @@
 using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.AspNetCore.Identity;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Scalar.AspNetCore;
-using TruckDriverTrips.Api.Data;
 using TruckDriverTrips.Api.Infrastructure;
-using TruckDriverTrips.Api.Models;
 using TruckDriverTrips.Api.Options;
 using TruckDriverTrips.Api.Services;
+using TruckDriverTrips.Api.Storage;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -24,34 +21,23 @@ builder.Services
 builder.Services.Configure<GeoapifyOptions>(
     builder.Configuration.GetSection(GeoapifyOptions.SectionName));
 
-var usesAspirePostgres = builder.Configuration.GetConnectionString("tripsdb") is not null;
+var isTesting = builder.Environment.IsEnvironment("Testing");
+var tableName = builder.Configuration["DYNAMODB_TABLE_NAME"];
 
-if (usesAspirePostgres)
+if (!isTesting)
 {
-    builder.AddNpgsqlDbContext<ApplicationDbContext>("tripsdb");
-}
-else
-{
-    var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
-        ?? throw new InvalidOperationException("Connection string 'DefaultConnection' is required.");
-
-    builder.Services.AddDbContext<ApplicationDbContext>(options =>
-        options.UseSqlite(connectionString));
-}
-
-builder.Services
-    .AddIdentityCore<ApplicationUser>(options =>
+    if (string.IsNullOrWhiteSpace(tableName))
     {
-        options.User.RequireUniqueEmail = true;
-        options.Password.RequiredLength = 8;
-        options.Password.RequireDigit = true;
-        options.Password.RequireUppercase = true;
-        options.Password.RequireLowercase = true;
-        options.Password.RequireNonAlphanumeric = false;
-    })
-    .AddRoles<IdentityRole>()
-    .AddEntityFrameworkStores<ApplicationDbContext>()
-    .AddSignInManager();
+        throw new InvalidOperationException("DYNAMODB_TABLE_NAME is required.");
+    }
+
+    builder.Services.AddSingleton<ITripStore, DynamoDbTripStore>();
+    builder.Services.AddSingleton<ITruckStore, DynamoDbTruckStore>();
+    builder.Services.AddSingleton<IUserStore, DynamoDbUserStore>();
+}
+
+builder.Services.AddScoped<IJwtTokenService, JwtTokenService>();
+builder.Services.AddScoped<IAuthService, LocalAuthService>();
 
 var jwtOptions = builder.Configuration.GetSection(JwtOptions.SectionName).Get<JwtOptions>()
     ?? throw new InvalidOperationException("Jwt configuration is required.");
@@ -95,7 +81,6 @@ builder.Services.AddCors(options =>
     });
 });
 
-builder.Services.AddScoped<IJwtTokenService, JwtTokenService>();
 builder.Services.AddHttpClient<ICitySearchService, GeoapifyCitySearchService>(client =>
 {
     client.BaseAddress = new Uri("https://api.geoapify.com/");
@@ -109,20 +94,12 @@ builder.Services.AddOpenApi();
 
 var app = builder.Build();
 
-using (var scope = app.Services.CreateScope())
+if (!isTesting)
 {
-    var dbContext = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-    if (usesAspirePostgres)
-    {
-        await dbContext.Database.EnsureCreatedAsync();
-    }
-    else
-    {
-        await dbContext.Database.MigrateAsync();
-    }
+    await DynamoDbTableInitializer.EnsureTableAsync(
+        app.Configuration,
+        CancellationToken.None);
 }
-
-await IdentitySeed.EnsureRolesAsync(app.Services);
 
 app.UseExceptionHandler();
 

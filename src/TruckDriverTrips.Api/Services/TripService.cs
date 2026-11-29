@@ -1,20 +1,14 @@
-using System.Linq.Expressions;
-using Microsoft.EntityFrameworkCore;
-using TruckDriverTrips.Api.Data;
 using TruckDriverTrips.Api.Dtos.Trips;
 using TruckDriverTrips.Api.Models;
+using TruckDriverTrips.Api.Storage;
 
 namespace TruckDriverTrips.Api.Services;
 
-public sealed class TripService : ITripService
+public sealed class TripService(
+    ITripStore tripStore,
+    ITruckStore truckStore) : ITripService
 {
     private const int DefaultPageSize = 50;
-    private readonly ApplicationDbContext _dbContext;
-
-    public TripService(ApplicationDbContext dbContext)
-    {
-        _dbContext = dbContext;
-    }
 
     public async Task<IReadOnlyList<TripResponse>> GetTripsAsync(
         TripQueryRequest query,
@@ -22,23 +16,25 @@ public sealed class TripService : ITripService
         bool isAdmin,
         CancellationToken cancellationToken)
     {
-        IQueryable<Trip> tripsQuery = BuildAuthorizedQuery(query, currentUserId, isAdmin)
+        var trips = await GetAuthorizedTripsAsync(query, currentUserId, isAdmin, cancellationToken);
+        trips = trips
             .OrderByDescending(x => x.Date)
             .ThenByDescending(x => x.CreatedAtUtc)
-            .ThenByDescending(x => x.Id);
+            .ThenByDescending(x => x.Id)
+            .ToList();
 
         if (query.Page.HasValue || query.PageSize.HasValue)
         {
             var page = query.Page ?? 1;
             var pageSize = query.PageSize ?? DefaultPageSize;
-            tripsQuery = tripsQuery
+            trips = trips
                 .Skip((page - 1) * pageSize)
-                .Take(pageSize);
+                .Take(pageSize)
+                .ToList();
         }
 
-        return await tripsQuery
-            .Select(ToResponseExpression)
-            .ToListAsync(cancellationToken);
+        return await Task.WhenAll(trips.Select(trip =>
+            ToResponseAsync(trip, cancellationToken)));
     }
 
     public async Task<TripResponse?> GetTripAsync(
@@ -47,15 +43,13 @@ public sealed class TripService : ITripService
         bool isAdmin,
         CancellationToken cancellationToken)
     {
-        var trip = await BuildAuthorizedQuery(
-                new TripQueryRequest(),
-                currentUserId,
-                isAdmin)
-            .Where(x => x.Id == id)
-            .Select(ToResponseExpression)
-            .FirstOrDefaultAsync(cancellationToken);
+        var trip = await tripStore.GetAsync(id, cancellationToken);
+        if (trip is null || (!isAdmin && trip.DriverId != currentUserId))
+        {
+            return null;
+        }
 
-        return trip;
+        return await ToResponseAsync(trip, cancellationToken);
     }
 
     public async Task<TripResponse> CreateTripAsync(
@@ -67,25 +61,22 @@ public sealed class TripService : ITripService
             request.TruckId,
             currentUserId,
             existingTruckId: null,
-            cancellationToken: cancellationToken);
+            cancellationToken);
 
+        var utcNow = DateTime.UtcNow;
         var trip = new Trip
         {
             Id = Guid.NewGuid(),
             DriverId = currentUserId,
-            TruckId = truckId
+            TruckId = truckId,
+            CreatedAtUtc = utcNow,
+            UpdatedAtUtc = utcNow,
+            Version = 1
         };
 
         ApplyEditableFields(trip, request, truckId);
-        _dbContext.Trips.Add(trip);
-        await _dbContext.SaveChangesAsync(cancellationToken);
-
-        return await GetTripAsync(
-                trip.Id,
-                currentUserId,
-                isAdmin: false,
-                cancellationToken: cancellationToken)
-            ?? throw new InvalidOperationException("The created trip could not be loaded.");
+        await tripStore.PutAsync(trip, expectedVersion: null, cancellationToken);
+        return await ToResponseAsync(trip, cancellationToken);
     }
 
     public async Task<TripResponse?> UpdateTripAsync(
@@ -95,14 +86,8 @@ public sealed class TripService : ITripService
         bool isAdmin,
         CancellationToken cancellationToken)
     {
-        var trip = await BuildAuthorizedQuery(
-                new TripQueryRequest(),
-                currentUserId,
-                isAdmin,
-                trackEntities: true)
-            .FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
-
-        if (trip is null)
+        var trip = await tripStore.GetAsync(id, cancellationToken);
+        if (trip is null || (!isAdmin && trip.DriverId != currentUserId))
         {
             return null;
         }
@@ -114,9 +99,10 @@ public sealed class TripService : ITripService
             cancellationToken);
 
         ApplyEditableFields(trip, request, truckId);
-        await _dbContext.SaveChangesAsync(cancellationToken);
-
-        return await GetTripAsync(id, currentUserId, isAdmin, cancellationToken);
+        trip.UpdatedAtUtc = DateTime.UtcNow;
+        trip.Version++;
+        await tripStore.PutAsync(trip, expectedVersion: trip.Version - 1, cancellationToken);
+        return await ToResponseAsync(trip, cancellationToken);
     }
 
     public async Task<bool> DeleteTripAsync(
@@ -125,20 +111,13 @@ public sealed class TripService : ITripService
         bool isAdmin,
         CancellationToken cancellationToken)
     {
-        var trip = await BuildAuthorizedQuery(
-                new TripQueryRequest(),
-                currentUserId,
-                isAdmin,
-                trackEntities: true)
-            .FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
-
-        if (trip is null)
+        var trip = await tripStore.GetAsync(id, cancellationToken);
+        if (trip is null || (!isAdmin && trip.DriverId != currentUserId))
         {
             return false;
         }
 
-        _dbContext.Trips.Remove(trip);
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        await tripStore.DeleteAsync(id, expectedVersion: trip.Version, cancellationToken);
         return true;
     }
 
@@ -148,74 +127,62 @@ public sealed class TripService : ITripService
         bool isAdmin,
         CancellationToken cancellationToken)
     {
-        var aggregate = await BuildAuthorizedQuery(query, currentUserId, isAdmin)
-            .GroupBy(_ => 1)
-            .Select(group => new
-            {
-                Count = group.Count(),
-                TotalDistanceKm = group.Sum(x => x.DistanceKm),
-                TotalCommissionAmount = group.Sum(x => x.CommissionAmount)
-            })
-            .SingleOrDefaultAsync(cancellationToken);
-
-        if (aggregate is null)
-        {
-            return new TripSummaryResponse(0, 0, 0, 0);
-        }
-
-        var commissionPerKm = aggregate.TotalDistanceKm == 0
+        var trips = await GetAuthorizedTripsAsync(query, currentUserId, isAdmin, cancellationToken);
+        var count = trips.Count;
+        var totalDistance = trips.Sum(x => x.DistanceKm);
+        var totalCommission = trips.Sum(x => x.CommissionAmount);
+        var commissionPerKm = totalDistance == 0
             ? 0
-            : aggregate.TotalCommissionAmount / aggregate.TotalDistanceKm;
+            : totalCommission / totalDistance;
 
         return new TripSummaryResponse(
-            aggregate.Count,
-            aggregate.TotalDistanceKm,
-            aggregate.TotalCommissionAmount,
+            count,
+            totalDistance,
+            totalCommission,
             commissionPerKm);
     }
 
-    private IQueryable<Trip> BuildAuthorizedQuery(
+    private async Task<List<Trip>> GetAuthorizedTripsAsync(
         TripQueryRequest query,
         string currentUserId,
         bool isAdmin,
-        bool trackEntities = false)
+        CancellationToken cancellationToken)
     {
-        IQueryable<Trip> trips = _dbContext.Trips;
-        if (!trackEntities)
-        {
-            trips = trips.AsNoTracking();
-        }
+        var trips = await tripStore.GetAllAsync(cancellationToken);
+        var filtered = trips.AsEnumerable();
 
         if (!isAdmin)
         {
-            trips = trips.Where(x => x.DriverId == currentUserId);
+            filtered = filtered.Where(x => x.DriverId == currentUserId);
         }
-
         if (query.From.HasValue)
         {
-            trips = trips.Where(x => x.Date >= query.From.Value);
+            filtered = filtered.Where(x => x.Date >= query.From.Value);
         }
-
         if (query.To.HasValue)
         {
-            trips = trips.Where(x => x.Date <= query.To.Value);
+            filtered = filtered.Where(x => x.Date <= query.To.Value);
         }
-
         if (!string.IsNullOrWhiteSpace(query.TruckId))
         {
-            var truckIdentifier = query.TruckId.Trim();
-            if (Guid.TryParse(truckIdentifier, out var truckId))
+            var identifier = query.TruckId.Trim();
+            if (Guid.TryParse(identifier, out var truckId))
             {
-            trips = trips.Where(x => x.TruckId == truckId);
-        }
+                filtered = filtered.Where(x => x.TruckId == truckId);
+            }
             else
             {
-                var registrationNumber = TruckService.NormalizeRegistrationNumber(truckIdentifier);
-                trips = trips.Where(x => x.Truck!.RegistrationNumber == registrationNumber);
+                var registrationNumber = TruckService.NormalizeRegistrationNumber(identifier);
+                var trucks = await truckStore.GetAllAsync(cancellationToken);
+                var truck = trucks.FirstOrDefault(x =>
+                    string.Equals(x.RegistrationNumber, registrationNumber, StringComparison.OrdinalIgnoreCase));
+                filtered = truck is null
+                    ? []
+                    : filtered.Where(x => x.TruckId == truck.Id);
             }
         }
 
-        return trips;
+        return filtered.ToList();
     }
 
     private async Task<Guid> ResolveTruckIdAsync(
@@ -231,44 +198,65 @@ public sealed class TripService : ITripService
                 return existingTruckId.Value;
             }
 
-            var assignedTruckId = await _dbContext.Trucks
-                .Where(x => x.AssignedDriverId == currentUserId && x.IsActive)
-                .Select(x => (Guid?)x.Id)
-                .SingleOrDefaultAsync(cancellationToken);
-
-            return assignedTruckId
+            var trucks = await truckStore.GetAllAsync(cancellationToken);
+            var assignedTruck = trucks.FirstOrDefault(x =>
+                x.AssignedDriverId == currentUserId && x.IsActive);
+            return assignedTruck?.Id
                 ?? throw new TripValidationException(
                     "TruckId is required when the authenticated driver has no active truck assignment.");
         }
 
-        var trimmedIdentifier = truckIdentifier.Trim();
+        var identifier = truckIdentifier.Trim();
         Truck? truck;
-        if (Guid.TryParse(trimmedIdentifier, out var truckId))
+        if (Guid.TryParse(identifier, out var truckId))
         {
-            truck = await _dbContext.Trucks
-                .SingleOrDefaultAsync(x => x.Id == truckId, cancellationToken);
+            truck = await truckStore.GetAsync(truckId, cancellationToken);
         }
         else
         {
-            var registrationNumber = TruckService.NormalizeRegistrationNumber(trimmedIdentifier);
-            truck = await _dbContext.Trucks
-                .SingleOrDefaultAsync(
-                    x => x.RegistrationNumber == registrationNumber,
-                    cancellationToken);
+            var registrationNumber = TruckService.NormalizeRegistrationNumber(identifier);
+            truck = (await truckStore.GetAllAsync(cancellationToken))
+                .FirstOrDefault(x =>
+                    string.Equals(x.RegistrationNumber, registrationNumber, StringComparison.OrdinalIgnoreCase));
         }
 
         if (truck is null)
         {
             throw new TripValidationException(
-                $"TruckId '{trimmedIdentifier}' does not identify an existing truck.");
+                $"TruckId '{identifier}' does not identify an existing truck.");
         }
-
         if (!truck.IsActive && truck.Id != existingTruckId)
         {
             throw new TripConflictException("A retired truck cannot be used for a new trip assignment.");
         }
 
         return truck.Id;
+    }
+
+    private async Task<TripResponse> ToResponseAsync(
+        Trip trip,
+        CancellationToken cancellationToken)
+    {
+        var truck = await truckStore.GetAsync(trip.TruckId, cancellationToken);
+        return new TripResponse(
+            trip.Id,
+            trip.Date,
+            trip.TruckId,
+            truck?.RegistrationNumber ?? string.Empty,
+            trip.StartKm,
+            trip.EndKm,
+            trip.DistanceKm,
+            trip.PickupLocation,
+            trip.DropoffLocation,
+            trip.CommissionAmount,
+            trip.BolNumber,
+            trip.FuelCostAmount,
+            trip.WaitTimeMinutes,
+            trip.Notes,
+            trip.DriverId,
+            trip.CreatedAtUtc,
+            trip.UpdatedAtUtc,
+            trip.Version);
     }
 
     private static void ApplyEditableFields(
@@ -293,40 +281,14 @@ public sealed class TripService : ITripService
             ? null
             : request.Notes.Trim();
     }
-
-    private static readonly Expression<Func<Trip, TripResponse>> ToResponseExpression = x => new TripResponse(
-        x.Id,
-        x.Date,
-        x.TruckId,
-        x.Truck!.RegistrationNumber,
-        x.StartKm,
-        x.EndKm,
-        x.DistanceKm,
-        x.PickupLocation,
-        x.DropoffLocation,
-        x.CommissionAmount,
-        x.BolNumber,
-        x.FuelCostAmount,
-        x.WaitTimeMinutes,
-        x.Notes,
-        x.DriverId,
-        x.CreatedAtUtc,
-        x.UpdatedAtUtc,
-        x.Version);
 }
 
 public sealed class TripValidationException : Exception
 {
-    public TripValidationException(string message)
-        : base(message)
-    {
-    }
+    public TripValidationException(string message) : base(message) { }
 }
 
 public sealed class TripConflictException : Exception
 {
-    public TripConflictException(string message)
-        : base(message)
-    {
-    }
+    public TripConflictException(string message) : base(message) { }
 }

@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
 using TruckDriverTrips.Api.Services;
+using TruckDriverTrips.Api.Storage;
 
 namespace TruckDriverTrips.Api.Infrastructure;
 
@@ -18,14 +19,19 @@ public sealed class GlobalExceptionHandler : IExceptionHandler
         _logger.LogError(exception, "Unhandled exception.");
 
         var isGeoapifyFailure = exception is GeoapifyServiceException;
+        var isStorageConflict = exception is StorageConflictException;
         var statusCode = isGeoapifyFailure
             ? StatusCodes.Status503ServiceUnavailable
+            : isStorageConflict
+                ? StatusCodes.Status409Conflict
             : StatusCodes.Status500InternalServerError;
         var problemDetails = new ProblemDetails
         {
             Status = statusCode,
             Title = isGeoapifyFailure
                 ? "The city search service is temporarily unavailable."
+                : isStorageConflict
+                    ? exception.Message
                 : "An unexpected error occurred.",
             Type = $"https://httpstatuses.com/{statusCode}",
             Instance = httpContext.Request.Path

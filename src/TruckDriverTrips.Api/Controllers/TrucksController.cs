@@ -1,7 +1,6 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 using TruckDriverTrips.Api.Dtos.Trucks;
 using TruckDriverTrips.Api.Infrastructure;
 using TruckDriverTrips.Api.Services;
@@ -91,10 +90,6 @@ public sealed class TrucksController : ControllerBase
         {
             return Conflict(CreateConflictProblem(exception.Message));
         }
-        catch (DbUpdateException)
-        {
-            return Conflict(CreateConflictProblem("A truck with the same registration number already exists."));
-        }
     }
 
     [HttpPut("{id:guid}")]
@@ -120,10 +115,6 @@ public sealed class TrucksController : ControllerBase
         catch (TruckConflictException exception)
         {
             return Conflict(CreateConflictProblem(exception.Message));
-        }
-        catch (DbUpdateException)
-        {
-            return Conflict(CreateConflictProblem("A truck with the same registration number already exists."));
         }
     }
 
@@ -182,10 +173,6 @@ public sealed class TrucksController : ControllerBase
         {
             return Conflict(CreateConflictProblem(exception.Message));
         }
-        catch (DbUpdateException)
-        {
-            return Conflict(CreateConflictProblem("The truck assignment conflicts with another current assignment."));
-        }
     }
 
     [HttpDelete("{truckId:guid}/assignment")]
@@ -232,10 +219,6 @@ public sealed class TrucksController : ControllerBase
         catch (TruckConflictException exception)
         {
             return Conflict(CreateConflictProblem(exception.Message));
-        }
-        catch (DbUpdateException)
-        {
-            return Conflict(CreateConflictProblem("The truck assignment conflicts with another current assignment."));
         }
     }
 
