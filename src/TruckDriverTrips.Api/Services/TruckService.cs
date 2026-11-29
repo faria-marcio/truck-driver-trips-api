@@ -7,8 +7,10 @@ namespace TruckDriverTrips.Api.Services;
 
 public sealed class TruckService(
     ITruckStore truckStore,
-    IUserStore userStore) : ITruckService
+    IUserStore userStore,
+    TimeProvider timeProvider) : ITruckService
 {
+    private readonly TimeProvider _timeProvider = timeProvider;
     public async Task<IReadOnlyList<TruckResponse>> GetTrucksAsync(
         bool includeRetired,
         bool isAdmin,
@@ -40,15 +42,15 @@ public sealed class TruckService(
         CancellationToken cancellationToken)
     {
         var registrationNumber = NormalizeRegistrationNumber(request.RegistrationNumber);
-        var trucks = await truckStore.GetAllAsync(cancellationToken);
-        if (trucks.Any(x =>
-            string.Equals(x.RegistrationNumber, registrationNumber, StringComparison.OrdinalIgnoreCase)))
+        if (await truckStore.GetByRegistrationNumberAsync(
+                registrationNumber,
+                cancellationToken) is not null)
         {
             throw new TruckConflictException(
                 $"A truck with registration number '{registrationNumber}' already exists.");
         }
 
-        var utcNow = DateTime.UtcNow;
+        var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
         var truck = new Truck
         {
             Id = Guid.NewGuid(),
@@ -75,10 +77,10 @@ public sealed class TruckService(
         }
 
         var registrationNumber = NormalizeRegistrationNumber(request.RegistrationNumber);
-        var trucks = await truckStore.GetAllAsync(cancellationToken);
-        if (trucks.Any(x =>
-            x.Id != id &&
-            string.Equals(x.RegistrationNumber, registrationNumber, StringComparison.OrdinalIgnoreCase)))
+        var existingTruck = await truckStore.GetByRegistrationNumberAsync(
+            registrationNumber,
+            cancellationToken);
+        if (existingTruck is not null && existingTruck.Id != id)
         {
             throw new TruckConflictException(
                 $"A truck with registration number '{registrationNumber}' already exists.");
@@ -98,7 +100,7 @@ public sealed class TruckService(
             truck.RetiredAtUtc = null;
         }
 
-        truck.UpdatedAtUtc = DateTime.UtcNow;
+        truck.UpdatedAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
         await truckStore.PutAsync(truck, cancellationToken);
         return await ToResponseAsync(truck, cancellationToken);
     }
@@ -116,7 +118,7 @@ public sealed class TruckService(
         if (truck.IsActive)
         {
             Retire(truck);
-            truck.UpdatedAtUtc = DateTime.UtcNow;
+            truck.UpdatedAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
             await truckStore.PutAsync(truck, cancellationToken);
         }
 
@@ -158,7 +160,7 @@ public sealed class TruckService(
             if (currentAssignment is not null)
             {
                 currentAssignment.AssignedDriverId = null;
-                currentAssignment.UpdatedAtUtc = DateTime.UtcNow;
+                currentAssignment.UpdatedAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
                 await truckStore.ReplaceAssignmentAsync(null, currentAssignment, cancellationToken);
             }
 
@@ -178,11 +180,11 @@ public sealed class TruckService(
         if (currentAssignment is not null && currentAssignment.Id != truck.Id)
         {
             currentAssignment.AssignedDriverId = null;
-            currentAssignment.UpdatedAtUtc = DateTime.UtcNow;
+            currentAssignment.UpdatedAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
         }
 
         truck.AssignedDriverId = driverId;
-        truck.UpdatedAtUtc = DateTime.UtcNow;
+        truck.UpdatedAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
         await truckStore.ReplaceAssignmentAsync(currentAssignment, truck, cancellationToken);
         return await ToResponseAsync(truck, cancellationToken);
     }
@@ -200,7 +202,7 @@ public sealed class TruckService(
         if (truck.AssignedDriverId is not null)
         {
             truck.AssignedDriverId = null;
-            truck.UpdatedAtUtc = DateTime.UtcNow;
+            truck.UpdatedAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
             await truckStore.PutAsync(truck, cancellationToken);
         }
 
@@ -233,10 +235,10 @@ public sealed class TruckService(
             truck.UpdatedAtUtc);
     }
 
-    private static void Retire(Truck truck)
+    private void Retire(Truck truck)
     {
         truck.IsActive = false;
-        truck.RetiredAtUtc = DateTime.UtcNow;
+        truck.RetiredAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
         truck.AssignedDriverId = null;
     }
 

@@ -7,7 +7,7 @@ var builder = DistributedApplication.CreateBuilder(args);
 
 var jwtKey = builder.AddParameter("jwt-key", secret: true);
 var nextAuthSecret = builder.AddParameter("nextauth-secret", secret: true);
-var geoapifyApiKey = builder.Configuration["Parameters:geoapify-api-key"] ?? string.Empty;
+var geoapifyApiKey = builder.Configuration["Parameters:geoapify-api-key"];
 var dynamodb = builder.AddAWSDynamoDBLocal(
     "dynamodb",
     new DynamoDBLocalOptions
@@ -16,23 +16,30 @@ var dynamodb = builder.AddAWSDynamoDBLocal(
         SharedDb = true,
         DisableDynamoDBLocalTelemetry = true
     });
-var dynamodbAdmin = builder.AddContainer(
-        "dynamodb-admin",
-        "aaronshaf/dynamodb-admin",
-        "5.3.4")
-    .WithHttpEndpoint(targetPort: 8001, name: "http")
-    .WithExternalHttpEndpoints()
-    .WithEnvironment("HOST", "0.0.0.0")
-    .WithEnvironment("PORT", "8001")
-    .WithEnvironment(
-        "DYNAMO_ENDPOINT",
-        dynamodb.GetEndpoint("http", KnownNetworkIdentifiers.DefaultAspireContainerNetwork))
-    .WithEnvironment("AWS_REGION", "us-east-1")
-    .WithEnvironment("AWS_ACCESS_KEY_ID", "local")
-    .WithEnvironment("AWS_SECRET_ACCESS_KEY", "local")
-    .WithReference(dynamodb)
-    .WaitFor(dynamodb)
-    .WithHttpHealthCheck("/");
+
+if (string.Equals(
+        builder.Environment.EnvironmentName,
+        "Development",
+        StringComparison.OrdinalIgnoreCase))
+{
+    builder.AddContainer(
+            "dynamodb-admin",
+            "aaronshaf/dynamodb-admin",
+            "5.3.4")
+        .WithHttpEndpoint(targetPort: 8001, name: "http")
+        .WithExternalHttpEndpoints()
+        .WithEnvironment("HOST", "0.0.0.0")
+        .WithEnvironment("PORT", "8001")
+        .WithEnvironment(
+            "DYNAMO_ENDPOINT",
+            dynamodb.GetEndpoint("http", KnownNetworkIdentifiers.DefaultAspireContainerNetwork))
+        .WithEnvironment("AWS_REGION", "us-east-1")
+        .WithEnvironment("AWS_ACCESS_KEY_ID", "local")
+        .WithEnvironment("AWS_SECRET_ACCESS_KEY", "local")
+        .WithReference(dynamodb)
+        .WaitFor(dynamodb)
+        .WithHttpHealthCheck("/");
+}
 
 var api = builder.AddDotnetProject(
         "api",
@@ -44,11 +51,20 @@ var api = builder.AddDotnetProject(
     .WithEnvironment("Jwt__Audience", "truck-driver-trips-local")
     .WithEnvironment("Jwt__Key", jwtKey)
     .WithEnvironment("Jwt__AccessTokenMinutes", "60")
-    .WithEnvironment("Geoapify__ApiKey", geoapifyApiKey)
     .WithReference(dynamodb)
-    .WaitFor(dynamodb);
+    .WaitFor(dynamodb)
+    .WithHttpHealthCheck("/health");
 
-var frontendPath = FindFrontendPath(builder.AppHostDirectory);
+if (!string.IsNullOrWhiteSpace(geoapifyApiKey))
+{
+    api.WithEnvironment(
+        "Geoapify__ApiKey",
+        builder.AddParameter("geoapify-api-key", secret: true));
+}
+
+var frontendPath = FindFrontendPath(
+    builder.AppHostDirectory,
+    builder.Configuration["Frontend:Path"]);
 
 var frontend = builder.AddNextJsApp("frontend", frontendPath)
     .WithEnvironment("NEXT_PUBLIC_API_URL", api.GetEndpoint("http"))
@@ -66,10 +82,16 @@ api.WithEnvironment("Cors__AllowedOrigins__0", frontend.GetEndpoint("http"));
 
 await builder.Build().RunAsync();
 
-static string FindFrontendPath(string appHostDirectory)
+static string FindFrontendPath(string appHostDirectory, string? configuredPath)
 {
+    if (!string.IsNullOrWhiteSpace(configuredPath))
+    {
+        var path = Path.GetFullPath(configuredPath, appHostDirectory);
+        ValidateFrontendPath(path);
+        return path;
+    }
+
     var candidates = new List<string>();
-    var worktreeCandidates = new List<string>();
     var current = new DirectoryInfo(appHostDirectory);
 
     while (current is not null)
@@ -81,41 +103,38 @@ static string FindFrontendPath(string appHostDirectory)
             {
                 candidates.Add(candidate);
             }
-
-            foreach (var worktree in Directory.EnumerateDirectories(candidate))
-            {
-                if (File.Exists(Path.Combine(worktree, "package.json")) &&
-                    (File.Exists(Path.Combine(worktree, ".git")) ||
-                     Directory.Exists(Path.Combine(worktree, ".git"))))
-                {
-                    worktreeCandidates.Add(worktree);
-                }
-            }
         }
 
         current = current.Parent;
     }
 
-    var preferredWorktree = worktreeCandidates
+    var distinctCandidates = candidates
         .Distinct(StringComparer.OrdinalIgnoreCase)
-        .OrderByDescending(candidate =>
-            Directory.GetLastWriteTimeUtc(candidate))
-        .FirstOrDefault();
+        .ToArray();
 
-    if (preferredWorktree is not null) return preferredWorktree;
+    if (distinctCandidates.Length == 1)
+    {
+        return distinctCandidates[0];
+    }
 
-    var preferredCandidate = candidates
-        .Distinct(StringComparer.OrdinalIgnoreCase)
-        .FirstOrDefault(candidate =>
-            string.Equals(
-                Directory.GetParent(candidate)?.Name,
-                "repos",
-                StringComparison.OrdinalIgnoreCase));
-
-    if (preferredCandidate is not null) return preferredCandidate;
-    if (candidates.Count > 0) return candidates[0];
+    if (distinctCandidates.Length > 1)
+    {
+        throw new InvalidOperationException(
+            "Multiple sibling frontend checkouts were found. Set the 'Frontend:Path' " +
+            "configuration value to the intended checkout.");
+    }
 
     throw new DirectoryNotFoundException(
         $"Could not find the sibling frontend repository 'truck-driver-trips-web' while searching from '{appHostDirectory}'. " +
-        "Place it beside the repository root or update the AppHost path resolution.");
+        "Place it beside the repository root or set the 'Frontend:Path' configuration value.");
+}
+
+static void ValidateFrontendPath(string path)
+{
+    if (!Directory.Exists(path) ||
+        !File.Exists(Path.Combine(path, "package.json")))
+    {
+        throw new DirectoryNotFoundException(
+            $"The configured frontend path '{path}' does not exist or does not contain package.json.");
+    }
 }

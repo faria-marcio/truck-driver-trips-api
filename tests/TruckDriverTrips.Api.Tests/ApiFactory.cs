@@ -68,6 +68,12 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         public Task<IReadOnlyList<Trip>> GetAllAsync(CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<Trip>>(_trips.Values.Select(Clone).ToList());
 
+        public Task<IReadOnlyList<Trip>> GetForDriverAsync(
+            string driverId,
+            CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<Trip>>(
+                _trips.Values.Where(trip => trip.DriverId == driverId).Select(Clone).ToList());
+
         public Task<Trip?> GetAsync(Guid id, CancellationToken cancellationToken) =>
             Task.FromResult(_trips.TryGetValue(id, out var trip) ? Clone(trip) : null);
 
@@ -113,6 +119,15 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
 
         public Task<IReadOnlyList<Truck>> GetAllAsync(CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<Truck>>(_trucks.Values.ToList());
+
+        public Task<Truck?> GetByRegistrationNumberAsync(
+            string registrationNumber,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(_trucks.Values.SingleOrDefault(truck =>
+                string.Equals(
+                    truck.RegistrationNumber,
+                    registrationNumber,
+                    StringComparison.OrdinalIgnoreCase)));
 
         public Task<Truck?> GetAsync(Guid id, CancellationToken cancellationToken) =>
             Task.FromResult(_trucks.TryGetValue(id, out var truck) ? truck : null);

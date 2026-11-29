@@ -1,3 +1,4 @@
+using Amazon.DynamoDBv2;
 using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
@@ -34,8 +35,13 @@ if (!isTesting)
     builder.Services.AddSingleton<ITripStore, DynamoDbTripStore>();
     builder.Services.AddSingleton<ITruckStore, DynamoDbTruckStore>();
     builder.Services.AddSingleton<IUserStore, DynamoDbUserStore>();
+    builder.Services.AddSingleton<IAmazonDynamoDB>(
+        DynamoDbClientFactory.Create(builder.Configuration));
+    builder.Services.AddHealthChecks()
+        .AddCheck<DynamoDbHealthCheck>("dynamodb");
 }
 
+builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<IJwtTokenService, JwtTokenService>();
 builder.Services.AddScoped<IAuthService, LocalAuthService>();
 
@@ -61,7 +67,10 @@ builder.Services
     });
 
 builder.Services.AddAuthorization();
-builder.Services.AddMemoryCache();
+builder.Services.AddMemoryCache(options =>
+{
+    options.SizeLimit = 1024;
+});
 
 var allowedOrigins = builder.Configuration
     .GetSection("Cors:AllowedOrigins")
@@ -98,7 +107,8 @@ if (!isTesting)
 {
     await DynamoDbTableInitializer.EnsureTableAsync(
         app.Configuration,
-        CancellationToken.None);
+        app.Services.GetRequiredService<IAmazonDynamoDB>(),
+        app.Lifetime.ApplicationStopping);
 }
 
 app.UseExceptionHandler();

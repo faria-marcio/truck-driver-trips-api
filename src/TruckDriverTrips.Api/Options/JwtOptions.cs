@@ -2,7 +2,7 @@ using System.ComponentModel.DataAnnotations;
 
 namespace TruckDriverTrips.Api.Options;
 
-public sealed class JwtOptions
+public sealed class JwtOptions : IValidatableObject
 {
     public const string SectionName = "Jwt";
 
@@ -18,4 +18,28 @@ public sealed class JwtOptions
 
     [Range(5, 1440)]
     public int AccessTokenMinutes { get; set; } = 60;
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+    {
+        if (string.IsNullOrWhiteSpace(Key))
+        {
+            yield return new ValidationResult(
+                "JWT signing key cannot be empty or whitespace.",
+                [nameof(Key)]);
+        }
+
+        if (string.IsNullOrWhiteSpace(Issuer))
+        {
+            yield return new ValidationResult(
+                "JWT issuer cannot be empty or whitespace.",
+                [nameof(Issuer)]);
+        }
+
+        if (string.IsNullOrWhiteSpace(Audience))
+        {
+            yield return new ValidationResult(
+                "JWT audience cannot be empty or whitespace.",
+                [nameof(Audience)]);
+        }
+    }
 }

@@ -5,6 +5,7 @@ namespace TruckDriverTrips.Api.Storage;
 public interface ITripStore
 {
     Task<IReadOnlyList<Trip>> GetAllAsync(CancellationToken cancellationToken);
+    Task<IReadOnlyList<Trip>> GetForDriverAsync(string driverId, CancellationToken cancellationToken);
     Task<Trip?> GetAsync(Guid id, CancellationToken cancellationToken);
     Task PutAsync(Trip trip, int? expectedVersion, CancellationToken cancellationToken);
     Task DeleteAsync(Guid id, int? expectedVersion, CancellationToken cancellationToken);
@@ -13,6 +14,7 @@ public interface ITripStore
 public interface ITruckStore
 {
     Task<IReadOnlyList<Truck>> GetAllAsync(CancellationToken cancellationToken);
+    Task<Truck?> GetByRegistrationNumberAsync(string registrationNumber, CancellationToken cancellationToken);
     Task<Truck?> GetAsync(Guid id, CancellationToken cancellationToken);
     Task PutAsync(Truck truck, CancellationToken cancellationToken);
     Task DeleteAsync(Guid id, CancellationToken cancellationToken);

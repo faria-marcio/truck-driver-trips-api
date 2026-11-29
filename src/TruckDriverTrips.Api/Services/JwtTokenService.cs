@@ -8,12 +8,16 @@ using TruckDriverTrips.Api.Options;
 
 namespace TruckDriverTrips.Api.Services;
 
-public sealed class JwtTokenService(IOptions<JwtOptions> options) : IJwtTokenService
+public sealed class JwtTokenService(
+    IOptions<JwtOptions> options,
+    TimeProvider timeProvider) : IJwtTokenService
 {
     private readonly JwtOptions _options = options.Value;
+    private readonly TimeProvider _timeProvider = timeProvider;
 
     public string CreateToken(ApplicationUser user, string role)
     {
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
         var claims = new List<Claim>
         {
             new(JwtRegisteredClaimNames.Sub, user.Id),
@@ -31,8 +35,8 @@ public sealed class JwtTokenService(IOptions<JwtOptions> options) : IJwtTokenSer
             issuer: _options.Issuer,
             audience: _options.Audience,
             claims: claims,
-            notBefore: DateTime.UtcNow,
-            expires: DateTime.UtcNow.AddMinutes(_options.AccessTokenMinutes),
+            notBefore: now,
+            expires: now.AddMinutes(_options.AccessTokenMinutes),
             signingCredentials: credentials);
 
         return new JwtSecurityTokenHandler().WriteToken(token);

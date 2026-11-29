@@ -20,6 +20,12 @@ public sealed class AppHostResourceTests
         Assert.Contains("targetPort: 8001", program);
         Assert.Contains("KnownNetworkIdentifiers.DefaultAspireContainerNetwork", program);
         Assert.Contains(".WaitFor(dynamodb)", program);
+        Assert.Contains(".WithHttpHealthCheck(\"/health\")", program);
+        Assert.Contains("builder.Environment.EnvironmentName", program);
+        Assert.Contains("\"Development\"", program);
+        Assert.Contains("builder.AddParameter(\"geoapify-api-key\", secret: true)", program);
+        Assert.Contains("Frontend:Path", program);
+        Assert.DoesNotContain("OrderByDescending(candidate =>", program);
     }
 
     private static string FindDirectoryContaining(string fileName)
