@@ -1,7 +1,6 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 using TruckDriverTrips.Api.Dtos.Trips;
 using TruckDriverTrips.Api.Infrastructure;
 using TruckDriverTrips.Api.Services;
@@ -168,10 +167,6 @@ public sealed class TripsController : ControllerBase
         {
             return Conflict(CreateConflictProblem(exception.Message));
         }
-        catch (DbUpdateConcurrencyException)
-        {
-            return Conflict(CreateConflictProblem());
-        }
     }
 
     [HttpDelete("{id:guid}")]
@@ -186,20 +181,13 @@ public sealed class TripsController : ControllerBase
             return Unauthorized();
         }
 
-        try
-        {
-            var deleted = await _tripService.DeleteTripAsync(
-                id,
-                currentUserId,
-                User.IsInRole(IdentitySeed.AdminRole),
-                cancellationToken);
+        var deleted = await _tripService.DeleteTripAsync(
+            id,
+            currentUserId,
+            User.IsInRole(IdentitySeed.AdminRole),
+            cancellationToken);
 
-            return deleted ? NoContent() : NotFound();
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            return Conflict(CreateConflictProblem());
-        }
+        return deleted ? NoContent() : NotFound();
     }
 
     private string? GetCurrentUserId()
